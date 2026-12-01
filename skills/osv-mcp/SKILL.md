@@ -17,7 +17,38 @@ user-invocable: true
 
 # OSV MCP — Security Advisory Lookup
 
-Answer questions about known software vulnerabilities with the osv-mcp MCP server (project osv-mcp, binary osv-mcp, installable via cargo install osv-mcp). The server reads one public structured API, OSV.dev, which aggregates NVD, the GitHub Advisory Database, RustSec, and the PyPI, npm, Go, Maven, NuGet, Packagist, and RubyGems feeds. Tools are invoked as osv__osv_<name>.
+Answer questions about known software vulnerabilities with osv-mcp (project osv-mcp, binary osv-mcp, installable via cargo install osv-mcp). It reads one public structured API, OSV.dev, which aggregates NVD, the GitHub Advisory Database, RustSec, and the PyPI, npm, Go, Maven, NuGet, Packagist, and RubyGems feeds.
+
+The primary route is the binary's own command line: one kebab-case subcommand per tool, printing the same JSON the tool returns. mcp-call is the fallback, for when a client must speak MCP.
+
+## Command line, the primary route
+
+    osv-mcp --help
+    osv-mcp search-advisories --package hyper --ecosystem crates.io
+    osv-mcp get-advisory --id RUSTSEC-2021-0079
+    osv-mcp map-dependencies --path <project-root>
+    osv-mcp rank-risk --advisory-id RUSTSEC-2021-0079 --internet-exposed
+    osv-mcp patch-plan --advisory-id RUSTSEC-2021-0079 --current-version 0.14.0
+    osv-mcp export-evidence --path <project-root> --advisory-ids CVE-2021-32714,GHSA-5h46-h7hh-c6x9
+
+Each flag is the long form of the matching tool parameter; omit a flag to
+keep the tool's default. Boolean flags take no value (`--internet-exposed`
+means true) or an explicit one (`--internet-exposed false`). Use the binary
+on PATH, or the installed copy under the project's bin/ directory.
+
+## MCP route, the fallback
+
+Run with no subcommand and the binary speaks MCP over stdio, which is the
+form a client registration uses. When a tool must be called without
+loading the server into a session:
+
+    mcp-call osv-mcp --list
+    mcp-call osv-mcp --describe <tool>
+    mcp-call osv-mcp <tool> '{"arg":"value"}'
+
+Each mcp-call starts the server, performs the handshake, runs one request,
+and exits; nothing stays resident. Prefer the command line above: it needs
+no client, spawns nothing extra, and returns the identical JSON.
 
 ## When to Use
 
@@ -45,13 +76,13 @@ Answer questions about known software vulnerabilities with the osv-mcp MCP serve
 
 ## Workflow
 
-1. Search. For "is package X vulnerable", call osv_search_advisories(package, ecosystem). For a specific id, skip straight to osv_get_advisory.
-2. Read. osv_get_advisory for the full record: severity, affected ranges, fixed versions, references.
-3. Scan a project. osv_map_dependencies(path) to find which packages across
+1. Search. For "is package X vulnerable", call search-advisories with --package and --ecosystem. For a specific id, skip straight to get-advisory.
+2. Read. get-advisory --id for the full record: severity, affected ranges, fixed versions, references.
+3. Scan a project. map-dependencies --path to find which packages across
    all detected languages are vulnerable.
-4. Prioritize. osv_rank_risk(advisory_id, direct_dependency, internet_exposed, known_exploit) to decide urgency.
-5. Remediate. osv_patch_plan(advisory_id, current_version) for the fixed version and steps.
-6. Evidence. osv_export_evidence(path, advisory_ids) to attach a compliance pack to a report.
+4. Prioritize. rank-risk --advisory-id, with --direct-dependency, --internet-exposed, and --known-exploit to decide urgency.
+5. Remediate. patch-plan --advisory-id, with --current-version, for the fixed version and steps.
+6. Evidence. export-evidence --path, with --advisory-ids, to attach a compliance pack to a report.
 
 ## Rules
 
@@ -70,5 +101,5 @@ Answer questions about known software vulnerabilities with the osv-mcp MCP serve
 
 ## Example
 
-User: "Does my project at /home/user/app have any vulnerable dependencies, and how urgent are they?"
-Flow: osv_map_dependencies(path "/home/user/app") to list the vulnerable packages, osv_get_advisory for each advisory id to read the record, osv_rank_risk(advisory_id, internet_exposed true) to prioritize, then osv_patch_plan(advisory_id, current_version) for the fix.
+User: "Does my project at <project-root> have any vulnerable dependencies, and how urgent are they?"
+Flow: map-dependencies --path <project-root> to list the vulnerable packages, get-advisory for each advisory id to read the record, rank-risk --internet-exposed to prioritize, then patch-plan --current-version for the fix.

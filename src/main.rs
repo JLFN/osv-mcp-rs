@@ -8,6 +8,11 @@
 //!   - osv_patch_plan          remediation plan (upgrade / mitigate)
 //!   - osv_export_evidence     audit/compliance evidence pack for a project
 //!
+//! Every tool is also reachable as a kebab-case subcommand of the same
+//! binary (`osv-mcp search-advisories --package serde`), which prints the
+//! handler's returned JSON to stdout. Run with no subcommand to serve MCP
+//! over stdio, exactly as before.
+//!
 //! Data source: the OSV.dev REST API (api.osv.dev), which aggregates NVD,
 //! GitHub Advisory Database, RustSec, PyPI, npm, Go, Maven, and NuGet feeds.
 
@@ -17,6 +22,7 @@ mod osv;
 use std::sync::Arc;
 
 use chrono::Utc;
+use clap::Parser;
 use rmcp::{
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
     model::{ServerCapabilities, ServerInfo},
@@ -107,6 +113,156 @@ struct ExportEvidenceRequest {
     path: String,
     /// Advisory IDs to include; includes all findings when omitted.
     advisory_ids: Option<Vec<String>>,
+}
+
+// ---------------------------------------------------------------------------
+// Command-line interface
+// ---------------------------------------------------------------------------
+
+/// Same binary, two transports: a subcommand runs one tool and prints its
+/// JSON result; no subcommand serves MCP over stdio.
+#[derive(Debug, clap::Parser)]
+#[command(
+    name = "osv-mcp",
+    version,
+    about = "OSV.dev security advisory lookup: MCP server over stdio, plus direct CLI subcommands",
+    long_about = "Run with no subcommand to serve MCP over stdio. Run a subcommand to call \
+                  one tool directly and print its JSON result. Both paths call the same \
+                  handlers and the same OSV.dev API."
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<CliCommand>,
+}
+
+/// One variant per `#[tool]` handler, named kebab-case from the tool name.
+#[derive(Debug, clap::Subcommand)]
+enum CliCommand {
+    /// Search advisories by package, ecosystem, or keyword.
+    SearchAdvisories {
+        /// Package name, e.g. "serde" or "hyper".
+        #[arg(long)]
+        package: Option<String>,
+        /// Ecosystem filter: crates.io, npm, PyPI, Go, Maven, NuGet.
+        #[arg(long)]
+        ecosystem: Option<String>,
+        /// Keyword search; used as the package name when --package is unset.
+        #[arg(long)]
+        query: Option<String>,
+    },
+    /// Fetch the full record of one advisory by ID.
+    GetAdvisory {
+        /// Advisory identifier: CVE-*, GHSA-*, RUSTSEC-*, or OSV-*.
+        #[arg(long)]
+        id: String,
+    },
+    /// Scan a project directory's lockfiles against the OSV batch API.
+    MapDependencies {
+        /// Path to the project directory.
+        #[arg(long)]
+        path: String,
+    },
+    /// Score the practical risk of an advisory (0-10).
+    RankRisk {
+        /// Advisory ID to score.
+        #[arg(long)]
+        advisory_id: String,
+        /// Whether the affected package is a direct dependency (default true).
+        #[arg(long, num_args = 0..=1, default_missing_value = "true")]
+        direct_dependency: Option<bool>,
+        /// Whether the service is internet-facing (default false).
+        #[arg(long, num_args = 0..=1, default_missing_value = "true")]
+        internet_exposed: Option<bool>,
+        /// Whether a known exploit exists in the wild (default false).
+        #[arg(long, num_args = 0..=1, default_missing_value = "true")]
+        known_exploit: Option<bool>,
+    },
+    /// Generate a remediation plan for an advisory.
+    PatchPlan {
+        /// Advisory ID to remediate.
+        #[arg(long)]
+        advisory_id: String,
+        /// Package name; auto-detected from the advisory when omitted.
+        #[arg(long)]
+        package: Option<String>,
+        /// Currently installed version of the affected package.
+        #[arg(long)]
+        current_version: Option<String>,
+    },
+    /// Export an audit/compliance evidence pack for a project.
+    ExportEvidence {
+        /// Path to the project directory.
+        #[arg(long)]
+        path: String,
+        /// Advisory IDs to include; comma-separated. Includes all findings
+        /// when omitted.
+        #[arg(long, value_delimiter = ',')]
+        advisory_ids: Option<Vec<String>>,
+    },
+}
+
+impl CliCommand {
+    /// Call the matching handler and return its JSON string unchanged.
+    async fn run(self, server: &OsvServer) -> String {
+        match self {
+            CliCommand::SearchAdvisories {
+                package,
+                ecosystem,
+                query,
+            } => {
+                server
+                    .osv_search_advisories(Parameters(SearchAdvisoriesRequest {
+                        package,
+                        ecosystem,
+                        query,
+                    }))
+                    .await
+            }
+            CliCommand::GetAdvisory { id } => {
+                server
+                    .osv_get_advisory(Parameters(GetAdvisoryRequest { id }))
+                    .await
+            }
+            CliCommand::MapDependencies { path } => {
+                server
+                    .osv_map_dependencies(Parameters(MapDependenciesRequest { path }))
+                    .await
+            }
+            CliCommand::RankRisk {
+                advisory_id,
+                direct_dependency,
+                internet_exposed,
+                known_exploit,
+            } => {
+                server
+                    .osv_rank_risk(Parameters(RankRiskRequest {
+                        advisory_id,
+                        direct_dependency,
+                        internet_exposed,
+                        known_exploit,
+                    }))
+                    .await
+            }
+            CliCommand::PatchPlan {
+                advisory_id,
+                package,
+                current_version,
+            } => {
+                server
+                    .osv_patch_plan(Parameters(PatchPlanRequest {
+                        advisory_id,
+                        package,
+                        current_version,
+                    }))
+                    .await
+            }
+            CliCommand::ExportEvidence { path, advisory_ids } => {
+                server
+                    .osv_export_evidence(Parameters(ExportEvidenceRequest { path, advisory_ids }))
+                    .await
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -451,8 +607,20 @@ where
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse();
     let service = OsvServer::new();
-    let running = service.serve(stdio()).await?;
-    running.waiting().await?;
+
+    match cli.command {
+        // No subcommand: unchanged MCP-over-stdio server, so every existing
+        // registration keeps working.
+        None => {
+            let running = service.serve(stdio()).await?;
+            running.waiting().await?;
+        }
+        Some(command) => {
+            println!("{}", command.run(&service).await);
+        }
+    }
+
     Ok(())
 }

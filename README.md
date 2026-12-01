@@ -57,6 +57,32 @@ cargo install --git https://github.com/JLFN/osv-mcp-rs
 
 The binary speaks MCP over stdio; no network listener is opened.
 
+## Command line
+
+The same binary is also a command-line client. Run with no subcommand to
+serve MCP over stdio, exactly as before, so existing registrations keep
+working. Run a subcommand to call one tool directly and print its JSON
+result to stdout. Both paths call the same handlers and the same OSV.dev
+API; the CLI adds no logic of its own.
+
+```console
+osv-mcp                                        # MCP server over stdio
+osv-mcp --help                                 # list the subcommands
+osv-mcp search-advisories --package hyper --ecosystem crates.io
+osv-mcp get-advisory --id RUSTSEC-2021-0079
+osv-mcp map-dependencies --path /home/user/my-project
+osv-mcp rank-risk --advisory-id RUSTSEC-2021-0079 --internet-exposed
+osv-mcp patch-plan --advisory-id RUSTSEC-2021-0079 --current-version 0.14.0
+osv-mcp export-evidence --path /home/user/my-project --advisory-ids CVE-2021-32714,GHSA-5h46-h7hh-c6x9
+```
+
+Every flag is the long form of the matching tool parameter, and every tool
+parameter has a flag. Optional parameters are omitted by leaving the flag
+out, which keeps the tool's own default. OSV.dev requires an ecosystem
+alongside a package name, so `search-advisories --package hyper` without
+`--ecosystem` comes back as the tool's usual `{"error": "OSV.dev returned
+HTTP 400"}` JSON; add `--ecosystem crates.io` for that query.
+
 ## Configuration
 
 ### Open Grok
@@ -145,7 +171,8 @@ verification guide.
 
 ## Project layout
 
-- `src/main.rs` — `OsvServer`, the six tools, and the MCP handler.
+- `src/main.rs` — `OsvServer`, the six tools, the MCP handler, and the
+  `Cli`/`CliCommand` subcommand map.
 - `src/osv.rs` — `OsvClient`: OSV.dev HTTP calls plus the in-memory cache.
 - `src/lockfile.rs` — lockfile parsers for all twelve ecosystems and the
   multi-manifest directory scanner.
