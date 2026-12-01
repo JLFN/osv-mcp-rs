@@ -107,7 +107,9 @@ osv_rank_risk, osv_patch_plan, osv_export_evidence.
    Apply the plan, or record the finding as accepted risk when
    `fixed_version` is absent.
 9. Export the record with `osv-mcp export-evidence --path <project-root>
-   --advisory-ids <a>,<b>`. Omit `--advisory-ids` to include every finding.
+   --advisory-ids <a>,<b>`. Omit `--advisory-ids` to export the lockfile
+   totals with an empty `findings` list; pass the advisory ids from step 5
+   to include their records.
    Success prints `{"evidence_pack":{...},"provenance":{...}}` with
    `generated_at`, `packages_in_lockfile`, `advisories_included`, `findings`,
    `sources`, `compliance_note`.
