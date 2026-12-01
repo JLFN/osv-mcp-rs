@@ -33,8 +33,14 @@ use rmcp::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use lockfile::scan_project;
+use lockfile::{scan_project, LockfileEntry};
 use osv::OsvClient;
+
+/// OSV.dev caps a single `/v1/querybatch` request at ~1000 queries (it
+/// returns HTTP 400 beyond that), so a large monorepo must be split into
+/// sub-batches. `query_batch_chunked` merges them positionally so every
+/// scanned package keeps a slot.
+const QUERY_BATCH_CHUNK: usize = 256;
 
 #[derive(Debug, Clone)]
 struct OsvServer {
@@ -50,6 +56,16 @@ impl OsvServer {
         Self {
             tool_router: Self::tool_router(),
             client: Arc::new(OsvClient::new()),
+        }
+    }
+
+    /// Build a server around an arbitrary client. Used by the handler tests
+    /// to point the tools at an in-process mock instead of api.osv.dev.
+    #[cfg(test)]
+    fn with_client(client: OsvClient) -> Self {
+        Self {
+            tool_router: Self::tool_router(),
+            client: Arc::new(client),
         }
     }
 }
@@ -111,7 +127,8 @@ struct PatchPlanRequest {
 struct ExportEvidenceRequest {
     /// Path to the project directory.
     path: String,
-    /// Advisory IDs to include; includes all findings when omitted.
+    /// Advisory IDs to include. When omitted, every finding from the
+    /// lockfile scan is included instead.
     advisory_ids: Option<Vec<String>>,
 }
 
@@ -194,8 +211,8 @@ enum CliCommand {
         /// Path to the project directory.
         #[arg(long)]
         path: String,
-        /// Advisory IDs to include; comma-separated. Includes all findings
-        /// when omitted.
+        /// Advisory IDs to include, comma-separated. When omitted, every
+        /// finding from the lockfile scan is included.
         #[arg(long, value_delimiter = ',')]
         advisory_ids: Option<Vec<String>>,
     },
@@ -350,46 +367,10 @@ impl OsvServer {
             .to_string();
         }
 
-        let batch: Vec<(&str, &str, &str)> = packages
-            .iter()
-            .map(|e| (e.name.as_str(), e.ecosystem.as_str(), e.version.as_str()))
-            .collect();
-
-        // OSV.dev caps a single /v1/querybatch request at ~1000 queries
-        // (it returns HTTP 400 beyond that), so a large monorepo must be
-        // split into sub-batches. query_batch_chunked merges them positionally
-        // so every scanned package keeps a slot.
-        const QUERY_BATCH_CHUNK: usize = 256;
-
-        let mut findings = Vec::new();
-        match self
-            .client
-            .query_batch_chunked(batch, QUERY_BATCH_CHUNK)
-            .await
-        {
-            Ok(resp) => {
-                if let Some(results) = resp["results"].as_array() {
-                    for (idx, result) in results.iter().enumerate() {
-                        if let Some(vs) = result["vulns"].as_array() {
-                            if !vs.is_empty() && idx < packages.len() {
-                                let entry = &packages[idx];
-                                findings.push(json!({
-                                    "package": &entry.name,
-                                    "ecosystem": &entry.ecosystem,
-                                    "installed_version": &entry.version,
-                                    "advisories_found": vs.len(),
-                                    "advisories": vs.iter().take(3).map(|v| json!({
-                                        "id": v["id"],
-                                        "summary": v["summary"],
-                                    })).collect::<Vec<_>>(),
-                                }));
-                            }
-                        }
-                    }
-                }
-            }
+        let findings = match vulnerable_findings(self.client.as_ref(), &packages).await {
+            Ok(f) => f,
             Err(e) => return json!({"error": format!("Batch query failed: {}", e)}).to_string(),
-        }
+        };
 
         json!({
             "path": req.path,
@@ -531,7 +512,7 @@ impl OsvServer {
 
     /// Export security findings as audit/compliance evidence.
     #[tool(
-        description = "Export a structured audit/compliance evidence pack for a project: generated timestamp, packages found in the lockfile, the requested advisory records (all findings if 'advisory_ids' is omitted), sources, and a compliance note. JSON output suitable for attaching to an audit report."
+        description = "Export a structured audit/compliance evidence pack for a project: generated timestamp, packages found in the lockfile, the vulnerable findings for that project (all of them when 'advisory_ids' is omitted; otherwise the requested advisory records), sources, and a compliance note. JSON output suitable for attaching to an audit report."
     )]
     async fn osv_export_evidence(
         &self,
@@ -541,11 +522,25 @@ impl OsvServer {
         let packages = scan.entries;
         let mut findings = Vec::new();
 
-        if let Some(ids) = &req.advisory_ids {
-            for id in ids {
-                if let Ok(adv) = self.client.get_advisory_by_id(id).await {
-                    findings.push(adv);
+        match &req.advisory_ids {
+            // Explicit ids: fetch each advisory record. A failed lookup is
+            // skipped, as before.
+            Some(ids) => {
+                for id in ids {
+                    if let Ok(adv) = self.client.get_advisory_by_id(id).await {
+                        findings.push(adv);
+                    }
                 }
+            }
+            // Default: every vulnerable package the lockfile scan finds,
+            // using the same finding shape as osv_map_dependencies.
+            None => {
+                findings = match vulnerable_findings(self.client.as_ref(), &packages).await {
+                    Ok(f) => f,
+                    Err(e) => {
+                        return json!({"error": format!("Batch query failed: {}", e)}).to_string()
+                    }
+                };
             }
         }
 
@@ -605,6 +600,53 @@ where
     }
 }
 
+/// Query the OSV batch API for every package in a lockfile scan and return
+/// one finding per vulnerable package. This is the single source of the
+/// finding shape shared by osv_map_dependencies and the default branch of
+/// osv_export_evidence, so the scan and the evidence pack cannot drift.
+///
+/// `packages` and the batch result line up positionally: the OSV batch API
+/// answers one result per query in request order, and query_batch_chunked
+/// preserves that order across sub-batches. A package whose slot is null
+/// (a failed sub-batch) or carries no vulns is not a finding.
+async fn vulnerable_findings(
+    client: &OsvClient,
+    packages: &[LockfileEntry],
+) -> Result<Vec<Value>, String> {
+    if packages.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let batch: Vec<(&str, &str, &str)> = packages
+        .iter()
+        .map(|e| (e.name.as_str(), e.ecosystem.as_str(), e.version.as_str()))
+        .collect();
+
+    let resp = client.query_batch_chunked(batch, QUERY_BATCH_CHUNK).await?;
+
+    let mut findings = Vec::new();
+    if let Some(results) = resp["results"].as_array() {
+        for (idx, result) in results.iter().enumerate() {
+            if let Some(vs) = result["vulns"].as_array() {
+                if !vs.is_empty() && idx < packages.len() {
+                    let entry = &packages[idx];
+                    findings.push(json!({
+                        "package": &entry.name,
+                        "ecosystem": &entry.ecosystem,
+                        "installed_version": &entry.version,
+                        "advisories_found": vs.len(),
+                        "advisories": vs.iter().take(3).map(|v| json!({
+                            "id": v["id"],
+                            "summary": v["summary"],
+                        })).collect::<Vec<_>>(),
+                    }));
+                }
+            }
+        }
+    }
+    Ok(findings)
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
@@ -623,4 +665,148 @@ async fn main() -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    /// Spawn an in-process HTTP server answering every request with the given
+    /// canned body. Returns the base URL. Mirrors the helper in src/osv.rs.
+    async fn spawn_mock_server(body: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock server");
+        let addr = listener.local_addr().expect("local addr");
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let mut buf = [0u8; 4096];
+            let mut read = 0usize;
+            while read < buf.len() {
+                let n = socket.read(&mut buf[read..]).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                read += n;
+                if buf[..read].windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(resp.as_bytes()).await;
+            let _ = socket.shutdown().await;
+        });
+        format!("http://{}", addr)
+    }
+
+    /// A throwaway project tree with one manifest that pins exact versions.
+    /// Returns the directory; the caller removes it.
+    fn fixture_project(tag: &str, package_lock: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("osv_export_test_{}_{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create fixture dir");
+        std::fs::write(dir.join("package-lock.json"), package_lock).expect("write lockfile");
+        dir
+    }
+
+    /// Two packages, one vulnerable (CVE-2024-0001) and one clean. The npm
+    /// parser walks the JSON object, whose keys serde_json keeps sorted, so
+    /// "a-vulnerable-pkg" is slot 0 and "z-clean-pkg" is slot 1.
+    const LOCK_TWO: &str = r#"{"packages":{
+        "node_modules/a-vulnerable-pkg":{"version":"1.0.0"},
+        "node_modules/z-clean-pkg":{"version":"2.0.0"}
+    }}"#;
+
+    /// Batch response for LOCK_TWO: first slot has a vuln, second is empty.
+    const BATCH_ONE_VULN: &str =
+        r#"{"results":[{"vulns":[{"id":"CVE-2024-0001","summary":"a flaw"}]},{"vulns":[]}]}"#;
+
+    /// Exporting without advisory_ids must include every finding the
+    /// lockfile scan reports, not an empty list. This is the regression the
+    /// QA gate caught: the old handler filled findings only for explicit ids.
+    #[tokio::test]
+    async fn test_export_evidence_default_includes_all_findings() {
+        let dir = fixture_project("default", LOCK_TWO);
+        let base = spawn_mock_server(BATCH_ONE_VULN).await;
+        let server = OsvServer::with_client(OsvClient::with_base_url(base));
+
+        let out = server
+            .osv_export_evidence(Parameters(ExportEvidenceRequest {
+                path: dir.to_string_lossy().into_owned(),
+                advisory_ids: None,
+            }))
+            .await;
+        let v: Value = serde_json::from_str(&out).expect("valid JSON");
+        let pack = &v["evidence_pack"];
+
+        assert_eq!(pack["packages_in_lockfile"], 2);
+        assert_eq!(
+            pack["advisories_included"], 1,
+            "one vulnerable package must be counted"
+        );
+        let findings = pack["findings"].as_array().expect("findings array");
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0]["package"], "a-vulnerable-pkg");
+        assert_eq!(findings[0]["ecosystem"], "npm");
+        assert_eq!(findings[0]["installed_version"], "1.0.0");
+        assert_eq!(findings[0]["advisories_found"], 1);
+        assert_eq!(findings[0]["advisories"][0]["id"], "CVE-2024-0001");
+
+        std::fs::remove_dir_all(&dir).expect("cleanup fixture");
+    }
+
+    /// An explicit advisory_ids list still resolves full advisory records and
+    /// does not fall back to the scan.
+    #[tokio::test]
+    async fn test_export_evidence_explicit_ids_fetch_records() {
+        let dir = fixture_project("explicit", LOCK_TWO);
+        let base = spawn_mock_server(r#"{"id":"CVE-2024-0001","summary":"a flaw"}"#).await;
+        let server = OsvServer::with_client(OsvClient::with_base_url(base));
+
+        let out = server
+            .osv_export_evidence(Parameters(ExportEvidenceRequest {
+                path: dir.to_string_lossy().into_owned(),
+                advisory_ids: Some(vec!["CVE-2024-0001".to_string()]),
+            }))
+            .await;
+        let v: Value = serde_json::from_str(&out).expect("valid JSON");
+        let pack = &v["evidence_pack"];
+
+        assert_eq!(pack["advisories_included"], 1);
+        assert_eq!(pack["findings"][0]["id"], "CVE-2024-0001");
+
+        std::fs::remove_dir_all(&dir).expect("cleanup fixture");
+    }
+
+    /// A clean project has an empty findings list either way, so the fixed
+    /// default never turns a quiet scan into an error.
+    #[tokio::test]
+    async fn test_export_evidence_default_clean_project_is_empty() {
+        let dir = fixture_project("clean", LOCK_TWO);
+        let base = spawn_mock_server(r#"{"results":[{"vulns":[]},{"vulns":[]}]}"#).await;
+        let server = OsvServer::with_client(OsvClient::with_base_url(base));
+
+        let out = server
+            .osv_export_evidence(Parameters(ExportEvidenceRequest {
+                path: dir.to_string_lossy().into_owned(),
+                advisory_ids: None,
+            }))
+            .await;
+        let v: Value = serde_json::from_str(&out).expect("valid JSON");
+
+        assert_eq!(v["evidence_pack"]["advisories_included"], 0);
+        assert!(v["evidence_pack"]["findings"]
+            .as_array()
+            .expect("findings array")
+            .is_empty());
+
+        std::fs::remove_dir_all(&dir).expect("cleanup fixture");
+    }
 }

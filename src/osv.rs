@@ -37,8 +37,9 @@ impl OsvClient {
         Self::with_base_url("https://api.osv.dev".to_string())
     }
 
-    /// Create a client pointed at an arbitrary base URL (used by tests).
-    fn with_base_url(base_url: String) -> Self {
+    /// Create a client pointed at an arbitrary base URL (used by tests, in
+    /// this module and in main.rs's handler tests).
+    pub(crate) fn with_base_url(base_url: String) -> Self {
         Self {
             client: Client::builder()
                 .timeout(Duration::from_secs(15))
