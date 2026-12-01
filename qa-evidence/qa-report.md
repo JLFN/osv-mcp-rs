@@ -114,8 +114,88 @@ Repository visibility: gh repo view JLFN/osv-mcp-rs --json isPrivate,visibility 
 
 Repo-specific note on branch policy: git ls-remote --heads origin lists three branches, dev at 99c193b, fix/builder-toolchain-and-metadata at b69754d, and main at 1f81b44; git remote show origin reports HEAD branch: main. dev is one commit behind main, holding everything except the skill rewrite 1f81b44, and main..dev is empty. An earlier commit message on this repo stated there was no dev branch, which is not what the remote shows now; the report records the observed state instead. The gate committed to main because the task names main and origin HEAD is main; the QA-evidence exception in the project work rules also permits such a commit outside a work branch. tests/qa-gate.sh is absent from the tree, so this gate was executed as the explicit checklist in the task rather than through that script; qa-evidence/ was created by this run.
 
+## Re-run after the fix 97a68f0
+
+Date: 2026-12-01, 12:20-12:23 local (11:20-11:23Z)
+Trigger: the one failing surface above, re-run against the rebuilt binary.
+Source was not modified for this re-run; the only file changed is this report.
+
+Fix under test: 97a68f0 fix(cli): include all findings in export-evidence by default. HEAD on main, origin/main identical to local HEAD at that commit. The commit extracts the batch-scan-to-findings conversion into a shared vulnerable_findings helper and gives osv_export_evidence an else branch for the omitted --advisory-ids case, so the default pack carries one finding per vulnerable package from the same records osv_map_dependencies prints.
+
+Binary: bin/osv-mcp, 5,773,512 bytes, mtime 2026-12-01 12:20:50 +0100, sha256 79487ac7a13c99871d2224eaedb3b3204dadaaba789bc79cef91f81134479d73, printing osv-mcp 1.4.1. This is a different build from the one the original gate measured (520862bd...), and it postdates the fix commit 97a68f0 at 12:15:44, so the re-run exercises the fixed code. The installed copy on PATH (~/.local/bin/osv-mcp) is still a symlink to this binary and hashes identically.
+
+### The previously failing surface
+
+COMMAND export-evidence --path /data/rustdocs-mcp-rs (no --advisory-ids)
+PASS. Exit 0, stderr empty. Returns `{"evidence_pack":{...},"provenance":{...}}` with advisories_included 1, findings as an array of one record for chrono, packages_in_lockfile 215, project_path /data/rustdocs-mcp-rs, generated_at 2026-12-01T11:21:34Z. The finding reads package chrono, ecosystem crates.io, installed_version 0.4.45, advisories_found 1, advisories `[{"id":"RUSTSEC-2026-0543","summary":null}]`. The empty list is gone.
+
+COMMAND export-evidence and map-dependencies agreement on the same tree
+PASS. map-dependencies --path /data/rustdocs-mcp-rs reports manifests_scanned 1, packages_scanned 215, vulnerable_packages 1, the same chrono record. `diff -u` of `jq -S '.findings'` against `jq -S '.evidence_pack.findings'` is empty, so the two tools return byte-identical finding arrays as the fix body claims. The commit's own figure of 9 came from this repository, not from rustdocs-mcp-rs; both trees behave consistently.
+
+COMMAND export-evidence --path . (this tree, default)
+PASS. advisories_included 9, findings an array of nine records, packages_in_lockfile 214, matching map-dependencies on the same tree (214 packages, 9 vulnerable). The original gate's expected value of 9 now holds.
+
+COMMAND export-evidence --path . --advisory-ids CVE-2021-32714,GHSA-5h46-h7hh-c6x9
+PASS. advisories_included 2, findings an array of two records, unchanged by the fix. Help text now reads "Advisory IDs to include, comma-separated. When omitted, every finding from the lockfile scan is included", matching the behaviour and skills/osv-mcp/SKILL.md step 9.
+
+### Previously passing surfaces, re-checked
+
+COMMAND --version / --help / -h
+PASS. 1.4.1; the full help lists the six subcommands; -h prints the one-line about text.
+
+COMMAND every subcommand --help
+PASS. search-advisories, get-advisory, map-dependencies, rank-risk, patch-plan and export-evidence all exit 0.
+
+COMMAND search-advisories --package hyper --ecosystem crates.io
+PASS. Exit 0, stderr empty, count 14, first id GHSA-5h46-h7hh-c6x9 with aliases CVE-2021-32714 and RUSTSEC-2021-0079.
+
+COMMAND search-advisories ecosystem coverage
+PASS. All 12 ecosystems still answer, at the ecosystem-native coordinates the service uses: crates.io hyper 14, npm lodash 10, PyPI requests 16, Go github.com/gin-gonic/gin 8, Maven org.apache.logging.log4j:log4j-core 12, NuGet Newtonsoft.Json 1, RubyGems rack 54, Packagist laravel/framework 29, Pub http 1, Hex plug 11, ConanCenter zlib 0, Hackage aeson 2. Note for the record: the original table wrote the package names as "gin" and "log4j-core"; those short forms return a real count of 0, reproduced three times, while the fully qualified names reproduce the 8 and 12 the original table recorded. The counts were accurate, the labels were shorthand. Case sensitivity still holds: --ecosystem Crates.io returns `{"error":"OSV.dev returned HTTP 400"}`.
+
+COMMAND search-advisories --query precedence
+PASS. --package hyper with --query serde still returns 14; --query hyper alone still returns `{"error":"OSV.dev returned HTTP 400"}` with exit 0.
+
+COMMAND get-advisory --id RUSTSEC-2021-0079
+PASS. id, aliases CVE-2021-32714 and GHSA-5h46-h7hh-c6x9, source_url https://osv.dev/vulnerability/RUSTSEC-2021-0079; the skill's jq line prints RUSTSEC-2021-0079.
+
+COMMAND get-advisory failure paths
+PASS. TOTALLY-FAKE-0000 prints `{"error":"Advisory not found: TOTALLY-FAKE-0000 (HTTP 404)"}` and exits 0; a positional id is rejected by clap with exit 2 and the usage line on stderr.
+
+COMMAND map-dependencies --path .
+PASS. manifests_scanned 1, packages_scanned 214, vulnerable_packages 9; the skill's jq line prints `{"packages_scanned":214,"vulnerable_packages":9}`.
+
+COMMAND map-dependencies read-only and bad-path behaviour
+PASS. A full git status --porcelain --untracked-files=all snapshot is byte-identical before and after every scan in this re-run, so nothing was written. /tmp/qa-nonexistent-dir-xyz returns the documented `{"error":"No supported lockfile found or no packages parsed","supported":[...14 manifests...]}` and exits 0.
+
+COMMAND rank-risk boolean forms and defaults
+PASS. --internet-exposed true and the bare flag both give risk_score 5.5, priority medium, factors direct_dependency true, internet_exposed true, known_exploit false, severity_score 5.0. --internet-exposed false and no flags both give 3.5 and low with internet_exposed false. --direct-dependency false gives 2.5 with direct_dependency false. Skill, help and observed behaviour agree.
+
+COMMAND patch-plan
+PASS. --advisory-id RUSTSEC-2021-0079 --current-version 0.14.0 returns package hyper, fixed_version 0.14.10, action upgrade, four ordered steps, rollout_order development, staging, production. Omitting --current-version still auto-detects package hyper.
+
+COMMAND no-subcommand MCP over stdio (timeout)
+PASS. `timeout 3 ./bin/osv-mcp < <(sleep 4)` exits 124, so the bare binary still blocks serving stdio rather than falling into clap.
+
+COMMAND no-subcommand MCP initialize handshake
+PASS. The documented initialize request returns one JSON-RPC result with id 1, serverInfo `{"name":"rmcp","version":"3.1.2"}`, protocolVersion 2024-11-05, capabilities.tools, and the six-tool instructions string. Empty stdin still produces exit 1 and `Error: connection closed: initialize request` on stderr, the skill's documented string. Both behaviours hold, five runs deterministic.
+
+COMMAND mcp-call osv-mcp --list
+PASS. Lists the six osv_ tools: osv_search_advisories, osv_get_advisory, osv_map_dependencies, osv_rank_risk, osv_patch_plan, osv_export_evidence. The export-evidence description now states that all findings are included when advisory_ids is omitted.
+
+COMMAND mcp-call osv-mcp --describe osv_rank_risk and osv_map_dependencies
+PASS. inputSchema still carries advisory_id (string, required) and the three boolean-or-null fields with documented defaults; osv_map_dependencies on /data/rustdocs-mcp-rs returns 1 manifest, 215 packages, 1 vulnerable, matching the native subcommand.
+
+COMMAND open-grok mcp list | grep osv-mcp and help forms
+PASS. Prints `osv-mcp: osv-mcp (disabled)`, the correct registered state. help and help rank-risk exit 0; help --help exits 2, as before.
+
+### Pre-push checks for this re-run commit
+
+OSV scan of this tree (rule 10): 1 manifest, 214 packages, 9 vulnerable (chrono, quinn-proto, quinn-udp, rmcp, rustls, rustls-webpki, tokio, url, webpki-roots), identical to the original gate's list. This re-run adds one documentation file and changes no dependency, so it introduces nothing. The chrono finding still has no fix version and remains recorded as accepted risk.
+
+Repository visibility, read again: gh repo view JLFN/osv-mcp-rs --json isPrivate,visibility returns `{"isPrivate":false,"visibility":"PUBLIC"}`. git symbolic-ref refs/remotes/origin/HEAD is refs/remotes/origin/main and git remote show origin reports HEAD branch: main. Local HEAD and origin/main both read 97a68f0736899ae303a248649592532ce83394f6. Working tree before this commit holds only the five pre-existing build/ modifications, which are excluded from the commit.
+
 ## Verdict
 
-One surface fails: export-evidence without --advisory-ids returns an empty pack instead of every finding, failing the documented default at src/main.rs:544-550. The other 26 surfaces pass, including every command and flag the task named, all six subcommands, all 12 ecosystems, the boolean forms and defaults, and both transports.
+The original gate found one defect: export-evidence without --advisory-ids returned an empty pack instead of every finding. Commit 97a68f0 fixed it, and the re-run above confirms the fix on the rebuilt binary: /data/rustdocs-mcp-rs now returns advisories_included 1 with the chrono finding, and this tree returns 9 with its nine findings, byte-identical to map-dependencies. Every previously passing surface was re-run and still passes, including the no-subcommand stdio timeout, the initialize handshake, and mcp-call osv-mcp --list.
 
-verdict: overall FAIL
+verdict: overall PASS
