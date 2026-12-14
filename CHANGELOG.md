@@ -1,5 +1,13 @@
 # Changelog - osv-mcp
 
+## [Unreleased]
+
+### License
+- Relicensed future versions under AGPL-3.0-or-later, with a commercial
+  license option for organizations that cannot meet the AGPL obligations
+  (see COMMERCIAL.md). Releases up to and including 1.4.1 remain under
+  MIT OR Apache-2.0 and are unaffected.
+
 ## [1.4.1] - 2026-09-01
 
 ### Docs

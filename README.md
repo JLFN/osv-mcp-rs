@@ -2,7 +2,7 @@
 
 [![crates.io](https://img.shields.io/crates/v/osv-mcp.svg?style=for-the-badge&color=fc8d62&logo=rust)](https://crates.io/crates/osv-mcp)
 [![docs.rs](https://img.shields.io/badge/docs.rs-osv_mcp-66c2a5?style=for-the-badge&labelColor=555555&logo=docs.rs)](https://docs.rs/osv-mcp)
-[![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-97ca00?style=for-the-badge)](LICENSE-MIT)
+[![license](https://img.shields.io/badge/license-AGPL--3.0--or--later-663399?style=for-the-badge)](LICENSE-AGPL-3.0)
 [![github](https://img.shields.io/badge/github-JLFN_osv_mcp_rs-8da0cb?style=for-the-badge&labelColor=555555&logo=github)](https://github.com/JLFN/osv-mcp-rs)
 
 An MCP server that answers questions about known software vulnerabilities
@@ -209,5 +209,14 @@ verification guide.
 
 ## License
 
-Licensed under either of [Apache License, Version
-2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
+Licensed under the [GNU Affero General Public License, version 3 or
+later](LICENSE-AGPL-3.0). Commercial use is permitted under the AGPL as long
+as its terms are met, including the section 13 requirement to offer the
+source of a modified version to users who interact with it over a network.
+
+A [commercial license](COMMERCIAL.md) is available for organizations that
+need different terms, such as using the software in a proprietary product
+without the AGPL source obligations.
+
+Releases up to and including 1.4.1 remain available under MIT OR
+Apache-2.0; the new license applies to later versions.
