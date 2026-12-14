@@ -42,7 +42,7 @@ risk, plan remediation, and export compliance evidence.
 
 ## Installation
 
-Requires a Rust toolchain (rust-version 1.88). No other runtime
+Requires a Rust toolchain (rust-version 1.100). No other runtime
 dependencies; the server only needs outbound HTTPS to `api.osv.dev`.
 
 ```console

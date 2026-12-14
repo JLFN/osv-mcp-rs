@@ -21,11 +21,11 @@ mod osv;
 
 use std::sync::Arc;
 
-use chrono::Utc;
 use clap::Parser;
+use jiff::Timestamp;
 use rmcp::{
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
-    model::{ServerCapabilities, ServerInfo},
+    model::{ServerCapabilities, ServerConfig},
     schemars, tool, tool_handler, tool_router,
     transport::stdio,
     ServerHandler, ServiceExt,
@@ -310,7 +310,7 @@ impl OsvServer {
                 "results": v,
                 "provenance": {
                     "source": "osv.dev",
-                    "queried_at": Utc::now().to_rfc3339(),
+                    "queried_at": Timestamp::now().to_string(),
                     "confidence": "high",
                 },
             })
@@ -337,7 +337,7 @@ impl OsvServer {
                 "advisory": v,
                 "provenance": {
                     "source": "osv.dev",
-                    "queried_at": Utc::now().to_rfc3339(),
+                    "queried_at": Timestamp::now().to_string(),
                     "identifier_type": id_type,
                 },
             })
@@ -381,7 +381,7 @@ impl OsvServer {
             "provenance": {
                 "source": "osv.dev",
                 "method": "batch_query",
-                "queried_at": Utc::now().to_rfc3339(),
+                "queried_at": Timestamp::now().to_string(),
             },
         })
         .to_string()
@@ -450,7 +450,7 @@ impl OsvServer {
             },
             "recommendation": recommendation,
             "provenance": {
-                "scored_at": Utc::now().to_rfc3339(),
+                "scored_at": Timestamp::now().to_string(),
                 "model": "weighted_factors_v1",
             },
         })
@@ -503,7 +503,7 @@ impl OsvServer {
                 "regression_tests": "Run existing test suite + add test for the specific vulnerability if applicable",
             },
             "provenance": {
-                "generated_at": Utc::now().to_rfc3339(),
+                "generated_at": Timestamp::now().to_string(),
                 "source_advisory": req.advisory_id,
             },
         })
@@ -546,7 +546,7 @@ impl OsvServer {
 
         json!({
             "evidence_pack": {
-                "generated_at": Utc::now().to_rfc3339(),
+                "generated_at": Timestamp::now().to_string(),
                 "project_path": req.path,
                 "packages_in_lockfile": packages.len(),
                 "advisories_included": findings.len(),
@@ -558,7 +558,7 @@ impl OsvServer {
             "provenance": {
                 "tool": "osv-mcp",
                 "version": env!("CARGO_PKG_VERSION"),
-                "generated_at": Utc::now().to_rfc3339(),
+                "generated_at": Timestamp::now().to_string(),
             },
         })
         .to_string()
@@ -567,8 +567,8 @@ impl OsvServer {
 
 #[tool_handler]
 impl ServerHandler for OsvServer {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
             "Security advisory server backed by OSV.dev. Typical flow: \
              osv_search_advisories to find known vulnerabilities for a package, \
              osv_get_advisory for the full record of a CVE/GHSA/RUSTSEC/OSV id, \

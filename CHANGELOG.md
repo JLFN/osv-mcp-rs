@@ -1,5 +1,26 @@
 # Changelog - osv-mcp
 
+## [Unreleased]
+
+### Security
+- Refreshed the dependency graph against OSV.dev and cleared every advisory
+  on the lockfile: rustls 0.23.40 to 0.23.49, rustls-webpki 0.103.13 to
+  0.103.17, serde_json 1.0.150 to 1.0.157, tokio 1.52.3 to 1.54.2, url
+  2.5.8 to 2.5.9, webpki-roots 1.0.7 to 1.0.12, and rmcp 3.1.2 to 3.13.0.
+  quinn-proto (0.11.15 to 0.11.19) and quinn-udp (0.5.14 to 0.5.16) were
+  bumped in the lockfile although no enabled feature compiles them.
+
+### Changed
+- Replaced chrono with jiff for the RFC3339 timestamps in tool responses.
+  chrono is unmaintained (RUSTSEC-2026-0543) and was also pulled in by
+  rmcp's default feature set; rmcp now runs with default features disabled
+  and only the features this server uses. Timestamps keep the same UTC
+  instant and remain RFC3339, with a `Z` suffix instead of `+00:00`.
+- Raised rust-version from 1.88 to 1.100 and dropped the uuid pin, so the
+  crate tracks current stable. The dependency graph itself needs no more
+  than Rust 1.89; the higher floor is a deliberate policy choice, and
+  consumers on 1.88 through 1.99 can no longer build this release.
+
 ## [1.4.1] - 2026-09-01
 
 ### Docs

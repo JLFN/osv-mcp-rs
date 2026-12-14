@@ -5,7 +5,7 @@ server into Open Grok.
 
 ## Prerequisites
 
-- Rust toolchain 1.88 or newer (rmcp 3.1 requires 1.88).
+- Rust toolchain 1.100 or newer.
 - Outbound HTTPS access to `api.osv.dev`. No API key is required.
 
 ## Building

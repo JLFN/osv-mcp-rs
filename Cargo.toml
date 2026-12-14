@@ -2,12 +2,11 @@
 name = "osv-mcp"
 version = "1.4.1"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.100"
 description = "MCP server for CVE and security advisory lookup via OSV.dev"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
 repository = "https://github.com/JLFN/osv-mcp-rs"
-homepage = "https://github.com/JLFN/osv-mcp-rs"
 documentation = "https://docs.rs/osv-mcp"
 keywords = ["mcp", "security", "cve", "advisory", "vulnerability"]
 categories = ["development-tools", "security"]
@@ -25,11 +24,11 @@ exclude = [
 
 [dependencies]
 anyhow = "1"
-chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
+jiff = { version = "1", default-features = false, features = ["std"] }
 quick-xml = "0.41.0"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-rmcp = { version = "3.1.0", features = ["transport-io"] }
+rmcp = { version = "3.13.0", default-features = false, features = ["macros", "server", "schemars", "transport-io"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
